@@ -1,9 +1,9 @@
 // ═══════════════════════════════════════════════════════════════
-// CONFEIPRO PWA — Service Worker v33
+// CONFEIPRO PWA — Service Worker v34
 // HTML e assets: conjunto consistente por versão, disponível offline.
 // Atualização: o app mostra "Atualizar agora" e envia SKIP_WAITING.
 // ═══════════════════════════════════════════════════════════════
-const CACHE_NAME = 'confeipro-v33';
+const CACHE_NAME = 'confeipro-v34';
 const OFFLINE_URL = './index.html';
 
 const ARQUIVOS_PARA_CACHE = [
