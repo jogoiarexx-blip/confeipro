@@ -896,13 +896,24 @@ document.addEventListener('DOMContentLoaded', function() {
 
 
 // CP34 — caixas e descontos progressivos. O preço base já inclui a margem da receita.
-function calcularCaixaConfeipro(qtd, custoUnit, precoBase, taxa, fator, extra, precoManual) {
-  const custo = Math.round((qtd * custoUnit + extra)*100)/100;
-  const minimo = Math.ceil((custo/(1-taxa))*100-1e-8)/100;
-  const sugerido = Math.ceil(Math.max(minimo, qtd*precoBase*fator + extra/(1-taxa))*100-1e-8)/100;
-  const preco = precoManual == null ? sugerido : precoManual;
-  const liquido = Math.round((preco - Math.round(preco*taxa*100)/100 - custo)*100)/100;
-  return {custo,minimo,sugerido,preco,liquido,unitario:preco/qtd};
+function calcularCaixaConfeipro(qtd, custoUnit, precoBase, taxa, fator, extra, precoManual, margemMinima = 0) {
+  const centavos = n => Math.round(n * 100);
+  const custoCent = centavos(qtd * custoUnit + extra);
+  const custo = custoCent / 100;
+  const lucroCent = p => p - Math.round(p * taxa) - custoCent;
+  const piso = margem => {
+    let p = Math.max(0, Math.ceil(custoCent / (1 - taxa - margem) - 1e-8));
+    while (lucroCent(p) + 1e-8 < p * margem) p++;
+    return p;
+  };
+  const minimo = piso(0)/100;
+  const pisoMargem = piso(margemMinima)/100;
+  const sugerido = Math.max(pisoMargem, Math.ceil((qtd * precoBase * fator + extra / (1 - taxa))*100-1e-8)/100);
+  const preco = precoManual == null ? sugerido : centavos(precoManual)/100;
+  const liquido = lucroCent(centavos(preco))/100;
+  const margemReal = preco > 0 ? liquido/preco : 0;
+  const abaixoMargem = preco <= 0 || margemReal + 1e-10 < margemMinima;
+  return {custo,minimo,pisoMargem,sugerido,preco,liquido,margemReal,abaixoMargem,unitario:preco/qtd};
 }
 
 const CP_CAIXAS = [
@@ -914,12 +925,25 @@ const CP_CAIXAS = [
 function renderCaixasConfeipro(base) {
   const painel = document.getElementById('cpCaixas');
   if (!painel || !Number.isFinite(base.custoUnit) || base.custoUnit < 0 || !Number.isFinite(base.precoBase) || base.precoBase <= 0 || base.porcoes < 1 || base.taxa < 0 || base.taxa >= 1) return;
+  const margemBase = Math.max(0, 1-base.taxa-base.custoUnit/base.precoBase);
+  const margemMax = Math.max(0, Math.floor((1-base.taxa-0.0001)*10000)/100);
+  const margemPadrao = Math.min(margemMax, Math.floor(margemBase*10000+1e-8)/100);
+  const pct = n => (n*100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})+'%';
   painel.innerHTML = '<div class="section-divider">📦 Caixas e descontos progressivos</div>'+
     '<p class="hint">Preço base da receita: '+fmt(base.precoBase)+' por unidade, com a margem já inclusa. Rendimento atual: '+base.porcoes+'. As sugestões são ajustáveis e preservam o preço base quando possível.</p>'+
     '<p class="hint">Informe só os custos extras ainda não incluídos na receita (caixa, recheios, coberturas). Para 98 unidades, confirme o rendimento e os custos de produção. Os cálculos proporcionais pressupõem o mesmo custo unitário.</p>'+
+    '<label for="cpCaixasMargem">Margem líquida mínima por caixa (%)</label><input id="cpCaixasMargem" type="number" min="0" max="'+margemMax+'" step="0.01" value="'+margemPadrao.toFixed(2)+'">'+
+    '<p class="hint">Meta inicial baseada na receita ('+pct(margemBase)+'). O mínimo considera taxas e custos extras. Reduzir a meta é opcional; abaixo dela não é possível copiar a tabela.</p>'+
     '<div id="cpCaixasLinhas"></div><p id="cpCaixasResumo" class="hint" role="status" aria-live="polite"></p>'+
     '<button type="button" class="btn btn-outline" id="cpCaixasCopiar">Copiar tabela para cliente</button>';
   const linhas = painel.querySelector('#cpCaixasLinhas');
+  const campoMargem = painel.querySelector('#cpCaixasMargem');
+  campoMargem.addEventListener('input', atualizar);
+  campoMargem.addEventListener('change',()=>{
+    const v=campoMargem.valueAsNumber;
+    campoMargem.value=(Number.isFinite(v)?Math.max(0,Math.min(margemMax,v)):margemPadrao).toFixed(2);
+    atualizar();
+  });
   const estado = CP_CAIXAS.map(t => ({...t,extra:0,manual:null}));
   estado.forEach((t,i) => {
     const el = document.createElement('div');
@@ -935,9 +959,12 @@ function renderCaixasConfeipro(base) {
     el.querySelector('.cp-caixa-reset').addEventListener('click',()=>{t.manual=null; atualizar();});
   });
   function atualizar() {
-    const calculos=estado.map(t=>calcularCaixaConfeipro(t.qtd,base.custoUnit,base.precoBase,base.taxa,t.fator,t.extra,t.manual));
+    const v=campoMargem.valueAsNumber;
+    const metaValida=Number.isFinite(v)&&v>=0&&v<=margemMax;
+    const meta=(metaValida?v:margemPadrao)/100;
+    const calculos=estado.map(t=>calcularCaixaConfeipro(t.qtd,base.custoUnit,base.precoBase,base.taxa,t.fator,t.extra,t.manual,meta));
     const ref=calculos[0].unitario;
-    const melhor=calculos.reduce((best,c,i)=>c.liquido>=0 && c.unitario>0 && (best<0 || c.unitario<=calculos[best].unitario) ? i:best,-1);
+    const melhor=calculos.reduce((best,c,i)=>!c.abaixoMargem && c.liquido>=0 && c.unitario>0 && (best<0 || c.unitario<=calculos[best].unitario) ? i:best,-1);
     estado.forEach((t,i)=>{
       const c=calculos[i];
       if(t.manual===null)t.inPreco.value=c.sugerido.toFixed(2);
@@ -948,18 +975,20 @@ function renderCaixasConfeipro(base) {
         '<div class="result-row"><span>Preço por unidade</span><strong>'+fmt(c.unitario)+'</strong></div>'+
         '<div class="result-row"><span>Preço sugerido</span><strong>'+fmt(c.sugerido)+'</strong></div>'+
         '<div class="result-row"><span>Lucro após taxas</span><strong class="'+(c.liquido>=0?'green':'red')+'">'+fmt(c.liquido)+'</strong></div>'+
-        (c.liquido<0?'<p class="recipe-missing-warning">⚠ Prejuízo: mínimo sem perda '+fmt(c.minimo)+'</p>':abaixo?'<p class="hint">⚠ Abaixo do preço base proporcional; pode reduzir a margem planejada.</p>':'')+
+        '<div class="result-row"><span>Margem líquida</span><strong class="'+(c.abaixoMargem?'red':'green')+'">'+pct(c.margemReal)+'</strong></div>'+
+        '<div class="result-row"><span>Preço mínimo para atingir a meta</span><strong>'+fmt(c.pisoMargem)+'</strong></div>'+
+        (c.liquido<0?'<p class="recipe-missing-warning">⚠ Prejuízo: mínimo sem perda '+fmt(c.minimo)+'</p>':c.abaixoMargem?'<p class="recipe-missing-warning">⚠ Lucro abaixo da meta. Aumente o preço ou ajuste a margem mínima.</p>':abaixo?'<p class="hint">⚠ Abaixo do preço base proporcional; pode reduzir a margem planejada.</p>':'')+
         (i>0&&economia>0?'<p class="hint">Economia para o cliente: '+fmt(economia)+' em relação ao preço unitário da caixa de 10.</p>':'')+
         (i===melhor&&i>0?'<strong class="green">★ Melhor custo-benefício por unidade</strong>':'');
     });
     const progressivo=calculos.every((c,i)=>i===0||c.unitario<calculos[i-1].unitario);
-    painel.querySelector('#cpCaixasResumo').textContent=progressivo?'Desconto progressivo ativo: a unidade fica mais barata nas caixas maiores.':'Atenção: confira os preços, pois o desconto por unidade não está diminuindo em todas as caixas.';
-    painel.querySelector('#cpCaixasCopiar').disabled=calculos.some(c=>c.liquido<0||c.preco<=0);
+    painel.querySelector('#cpCaixasResumo').textContent=!metaValida?'Informe uma margem válida de 0 a '+margemMax.toLocaleString('pt-BR')+'%.':calculos.some(c=>c.abaixoMargem)?'Revise as caixas abaixo da margem mínima antes de compartilhar.':progressivo?'Desconto progressivo ativo: a unidade fica mais barata nas caixas maiores.':'Atenção: confira os preços, pois o desconto por unidade não está diminuindo em todas as caixas.';
+    painel.querySelector('#cpCaixasCopiar').disabled=!metaValida||calculos.some(c=>c.liquido<0||c.preco<=0||c.abaixoMargem);
     return calculos;
   }
   painel.querySelector('#cpCaixasCopiar').addEventListener('click',async()=>{
     const cs=atualizar();
-    if(cs.some(c=>c.liquido<0||c.preco<=0))return;
+    if(painel.querySelector('#cpCaixasCopiar').disabled||cs.some(c=>c.liquido<0||c.preco<=0||c.abaixoMargem))return;
     const texto='📦 Caixas de doces\n'+estado.map((t,i)=>t.nome+' — '+t.qtd+' unidades: '+fmt(cs[i].preco)+' (até '+t.sabores+' sabor(es))').join('\n');
     try{await navigator.clipboard.writeText(texto);toast('✓ Tabela copiada!');}
     catch(e){prompt('Copie a tabela:',texto);}
