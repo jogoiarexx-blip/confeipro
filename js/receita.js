@@ -286,6 +286,7 @@ function calcularFinal() {
   rowLucro.style.display = 'flex';
 
   document.getElementById('resultFinal').style.display = 'block';
+  renderCaixasConfeipro({ custoUnit: custoTotal / porcoes, precoBase: vendaPorcao, taxa: taxaPct / 100, porcoes });
 }
 
 // ═══════════════════════════════════════════
@@ -433,7 +434,7 @@ const RENDIMENTO_INFO = {
   bolo:        { nome: '🍫 Bolo de Prestígio', peso: '~3 kg (bolo inteiro)',   fracionado: '12 potes de 250g', porcoes: 12 },
   boloNuvem:   { nome: '🍰 Bolo Nuvem',         peso: '~1.5 kg (bolo inteiro)', fracionado: '12 fatias',         porcoes: 12 },
   boloIndiano: { nome: '🇮🇳 Bolo Indiano',      peso: '~1.2 kg (forma 27x18cm)', fracionado: '10-12 fatias',    porcoes: 10 },
-  brownie:     { nome: '🍫 Brownie',            peso: '~1.2 kg (forma 25x25x3cm)', fracionado: '25 pedaços 5x5cm', porcoes: 25 },
+  brownie:     { nome: '🍫 Brownie',            peso: '~1.2 kg (forma 25x25x3cm)', fracionado: '25 pedaços 5x5cm ou 49 quadradinhos 3x3cm (rendimento planejado, ajuste conforme o corte)', porcoes: 25 },
   sonho:       { nome: '🍩 Sonho',              peso: '~1.2 kg (massa + recheio)', fracionado: '20 unidades (~60g cada)', porcoes: 20 },
   paoDeMel:    { nome: '🍯 Pão de Mel',         peso: '~1.7 kg (massa + banho de doce de leite)', fracionado: '15 unidades (~115g cada)', porcoes: 15 },
 };
@@ -891,4 +892,90 @@ function escalarReceitaParaPorcoes() {
 document.addEventListener('DOMContentLoaded', function() {
   inicializarBibliotecaPadrao();
   renderReceitasGerenciaveis();
+});
+
+
+// CP34 — caixas e descontos progressivos. O preço base já inclui a margem da receita.
+function calcularCaixaConfeipro(qtd, custoUnit, precoBase, taxa, fator, extra, precoManual) {
+  const custo = Math.round((qtd * custoUnit + extra)*100)/100;
+  const minimo = Math.ceil((custo/(1-taxa))*100-1e-8)/100;
+  const sugerido = Math.ceil(Math.max(minimo, qtd*precoBase*fator + extra/(1-taxa))*100-1e-8)/100;
+  const preco = precoManual == null ? sugerido : precoManual;
+  const liquido = Math.round((preco - Math.round(preco*taxa*100)/100 - custo)*100)/100;
+  return {custo,minimo,sugerido,preco,liquido,unitario:preco/qtd};
+}
+
+const CP_CAIXAS = [
+  {qtd:10,nome:'Degustação',sabores:1,fator:30/22.10},
+  {qtd:25,nome:'Especial',sabores:2,fator:65/55.25},
+  {qtd:49,nome:'Família',sabores:3,fator:120/108.29},
+  {qtd:98,nome:'Festa',sabores:3,fator:230/216.58}
+];
+function renderCaixasConfeipro(base) {
+  const painel = document.getElementById('cpCaixas');
+  if (!painel || !Number.isFinite(base.custoUnit) || base.custoUnit < 0 || !Number.isFinite(base.precoBase) || base.precoBase <= 0 || base.porcoes < 1 || base.taxa < 0 || base.taxa >= 1) return;
+  painel.innerHTML = '<div class="section-divider">📦 Caixas e descontos progressivos</div>'+
+    '<p class="hint">Preço base da receita: '+fmt(base.precoBase)+' por unidade, com a margem já inclusa. Rendimento atual: '+base.porcoes+'. As sugestões são ajustáveis e preservam o preço base quando possível.</p>'+
+    '<p class="hint">Informe só os custos extras ainda não incluídos na receita (caixa, recheios, coberturas). Para 98 unidades, confirme o rendimento e os custos de produção. Os cálculos proporcionais pressupõem o mesmo custo unitário.</p>'+
+    '<div id="cpCaixasLinhas"></div><p id="cpCaixasResumo" class="hint" role="status" aria-live="polite"></p>'+
+    '<button type="button" class="btn btn-outline" id="cpCaixasCopiar">Copiar tabela para cliente</button>';
+  const linhas = painel.querySelector('#cpCaixasLinhas');
+  const estado = CP_CAIXAS.map(t => ({...t,extra:0,manual:null}));
+  estado.forEach((t,i) => {
+    const el = document.createElement('div');
+    el.className='result-box';
+    el.innerHTML='<strong>'+t.nome+' · '+t.qtd+' unidades</strong><p class="hint">Até '+t.sabores+' sabor(es) sugerido(s)</p>'+
+      '<label for="cpCaixaExtra'+i+'">Custo adicional total da caixa (R$)</label><input id="cpCaixaExtra'+i+'" type="number" min="0" step="0.01" value="0">'+
+      '<label for="cpCaixaPreco'+i+'">Preço de venda da caixa (R$)</label><input id="cpCaixaPreco'+i+'" type="number" min="0" step="0.01">'+
+      '<button type="button" class="btn btn-outline cp-caixa-reset">Usar preço sugerido</button><div class="cp-caixa-info"></div>';
+    linhas.appendChild(el);
+    t.el=el; t.inExtra=el.querySelector('#cpCaixaExtra'+i); t.inPreco=el.querySelector('#cpCaixaPreco'+i);
+    t.inExtra.addEventListener('input',()=>{t.extra=Math.max(0,Number(t.inExtra.value)||0); atualizar();});
+    t.inPreco.addEventListener('input',()=>{t.manual=t.inPreco.value===''?null:Math.max(0,Number(t.inPreco.value)||0); atualizar();});
+    el.querySelector('.cp-caixa-reset').addEventListener('click',()=>{t.manual=null; atualizar();});
+  });
+  function atualizar() {
+    const calculos=estado.map(t=>calcularCaixaConfeipro(t.qtd,base.custoUnit,base.precoBase,base.taxa,t.fator,t.extra,t.manual));
+    const ref=calculos[0].unitario;
+    const melhor=calculos.reduce((best,c,i)=>c.liquido>=0 && c.unitario>0 && (best<0 || c.unitario<=calculos[best].unitario) ? i:best,-1);
+    estado.forEach((t,i)=>{
+      const c=calculos[i];
+      if(t.manual===null)t.inPreco.value=c.sugerido.toFixed(2);
+      const economia=Math.round((ref*t.qtd-c.preco)*100)/100;
+      const abaixo=c.preco+0.001 < base.precoBase*t.qtd + t.extra/(1-base.taxa);
+      t.el.querySelector('.cp-caixa-info').innerHTML=
+        '<div class="result-row"><span>Custo estimado</span><strong>'+fmt(c.custo)+'</strong></div>'+
+        '<div class="result-row"><span>Preço por unidade</span><strong>'+fmt(c.unitario)+'</strong></div>'+
+        '<div class="result-row"><span>Preço sugerido</span><strong>'+fmt(c.sugerido)+'</strong></div>'+
+        '<div class="result-row"><span>Lucro após taxas</span><strong class="'+(c.liquido>=0?'green':'red')+'">'+fmt(c.liquido)+'</strong></div>'+
+        (c.liquido<0?'<p class="recipe-missing-warning">⚠ Prejuízo: mínimo sem perda '+fmt(c.minimo)+'</p>':abaixo?'<p class="hint">⚠ Abaixo do preço base proporcional; pode reduzir a margem planejada.</p>':'')+
+        (i>0&&economia>0?'<p class="hint">Economia para o cliente: '+fmt(economia)+' em relação ao preço unitário da caixa de 10.</p>':'')+
+        (i===melhor&&i>0?'<strong class="green">★ Melhor custo-benefício por unidade</strong>':'');
+    });
+    const progressivo=calculos.every((c,i)=>i===0||c.unitario<calculos[i-1].unitario);
+    painel.querySelector('#cpCaixasResumo').textContent=progressivo?'Desconto progressivo ativo: a unidade fica mais barata nas caixas maiores.':'Atenção: confira os preços, pois o desconto por unidade não está diminuindo em todas as caixas.';
+    painel.querySelector('#cpCaixasCopiar').disabled=calculos.some(c=>c.liquido<0||c.preco<=0);
+    return calculos;
+  }
+  painel.querySelector('#cpCaixasCopiar').addEventListener('click',async()=>{
+    const cs=atualizar();
+    if(cs.some(c=>c.liquido<0||c.preco<=0))return;
+    const texto='📦 Caixas de doces\n'+estado.map((t,i)=>t.nome+' — '+t.qtd+' unidades: '+fmt(cs[i].preco)+' (até '+t.sabores+' sabor(es))').join('\n');
+    try{await navigator.clipboard.writeText(texto);toast('✓ Tabela copiada!');}
+    catch(e){prompt('Copie a tabela:',texto);}
+  });
+  atualizar();
+}
+document.addEventListener('DOMContentLoaded',()=>{
+  const resultado=document.getElementById('resultFinal');
+  const porcoes=document.getElementById('fPorcoes');
+  if(!resultado||!porcoes)return;
+  const painel=document.createElement('div');painel.id='cpCaixas';resultado.appendChild(painel);
+  const corte=document.createElement('div');
+  corte.innerHTML='<details><summary>🍫 Rendimento de brownie (forma 25 × 25 cm)</summary><p class="hint">Escolha o corte planejado. 49 é uma opção de 7 × 7 quadradinhos de 3 cm com aparas; confirme a quantidade real. Isso altera somente o rendimento, não a quantidade de ingredientes.</p><div class="row"><button type="button" class="btn btn-outline" data-corte="25">25 pedaços (5 × 5)</button><button type="button" class="btn btn-outline" data-corte="49">49 minis (3 × 3)</button></div></details>';
+  porcoes.insertAdjacentElement('afterend',corte);
+  corte.querySelectorAll('[data-corte]').forEach(b=>b.addEventListener('click',()=>{
+    porcoes.value=b.dataset.corte;salvarConfigReceita();resultado.style.display='none';painel.replaceChildren();
+  }));
+  CONFIG_RECEITA_IDS.forEach(id=>document.getElementById(id)?.addEventListener('input',()=>{resultado.style.display='none';painel.replaceChildren();}));
 });
